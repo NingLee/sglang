@@ -39,6 +39,10 @@ class Pi05PipelineConfig(PipelineConfig):
     time_embedding_min_period: float = 4e-3
     time_embedding_max_period: float = 4.0
     tokenizer_name: str = _DEFAULT_TOKENIZER_NAME
+    # Pad id used to derive masks for pre-tokenized requests without loading
+    # the (gated by default) tokenizer; 0 is the PaliGemma/Gemma pad id.
+    # Set this to match a custom tokenizer_name whose pad id differs.
+    tokenizer_pad_token_id: int = 0
 
     image_keys: tuple[str, ...] = (
         "base_0_rgb",

@@ -23,7 +23,9 @@ from sglang.multimodal_gen.runtime.models.vlas.pi05_policy import (
     Pi05CheckpointManifest,
     Pi05PolicyModel,
 )
+import sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.pi05_preprocess as pi05_preprocess_module
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.pi05_preprocess import (
+    Pi05Preprocessor,
     _preprocess_image,
     _resize_with_pad_image_tensor,
 )
@@ -941,6 +943,59 @@ def test_normalized_float_image_is_not_normalized_twice():
     torch.testing.assert_close(
         preprocessed[:, (0, 3)],
         torch.full((3, 2, 4), -1.0),
+    )
+
+
+def test_pi05_preprocessor_token_only_request_skips_tokenizer_load(monkeypatch):
+    # The default tokenizer repo is gated; constructing the preprocessor and
+    # serving pre-tokenized requests must not download it (#57924).
+    def _forbidden_load(name):
+        raise AssertionError(f"tokenizer must not load for token-only input: {name}")
+
+    monkeypatch.setattr(
+        pi05_preprocess_module.AutoTokenizer, "from_pretrained", _forbidden_load
+    )
+    preprocessor = Pi05Preprocessor(Pi05PipelineConfig())
+
+    batch = preprocessor({"tokens": [11, 12, 0, 0]})
+
+    assert preprocessor._tokenizer is None
+    torch.testing.assert_close(batch.tokens, torch.tensor([[11, 12, 0, 0]]))
+    torch.testing.assert_close(
+        batch.token_masks, torch.tensor([[True, True, False, False]])
+    )
+
+
+def test_pi05_preprocessor_loads_tokenizer_lazily_for_text_prompt(monkeypatch):
+    loads = []
+
+    class _FakeTokenizer:
+        pad_token_id = 0
+        padding_side = "left"
+
+        def __call__(self, prompts, **kwargs):
+            return {
+                "input_ids": torch.tensor([[11, 12, 0]]),
+                "attention_mask": torch.tensor([[1, 1, 0]]),
+            }
+
+    def _load(name):
+        loads.append(name)
+        return _FakeTokenizer()
+
+    monkeypatch.setattr(
+        pi05_preprocess_module.AutoTokenizer, "from_pretrained", _load
+    )
+    preprocessor = Pi05Preprocessor(Pi05PipelineConfig())
+    assert loads == []
+
+    batch = preprocessor({"prompt": "pick up the object"})
+
+    assert loads == ["google/paligemma-3b-pt-224"]
+    assert preprocessor.tokenizer.padding_side == "right"
+    torch.testing.assert_close(batch.tokens, torch.tensor([[11, 12, 0]]))
+    torch.testing.assert_close(
+        batch.token_masks, torch.tensor([[True, True, False]])
     )
 
 

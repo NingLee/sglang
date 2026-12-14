@@ -117,8 +117,33 @@ def _preprocess_image(value: Any, size: tuple[int, int]) -> torch.Tensor:
 class Pi05Preprocessor:
     def __init__(self, config: Pi05PipelineConfig):
         self.config = config
-        self.tokenizer = AutoTokenizer.from_pretrained(config.tokenizer_name)
-        self.tokenizer.padding_side = "right"
+        # Load the tokenizer lazily, on the first text prompt that needs
+        # tokenizing. The default tokenizer repo is gated, so loading it at
+        # startup blocks token-only deployments (requests carrying tokens)
+        # that never tokenize anything (#57924).
+        self._tokenizer = None
+
+    @property
+    def tokenizer(self):
+        if self._tokenizer is None:
+            self._tokenizer = AutoTokenizer.from_pretrained(
+                self.config.tokenizer_name
+            )
+            self._tokenizer.padding_side = "right"
+        return self._tokenizer
+
+    @tokenizer.setter
+    def tokenizer(self, value) -> None:
+        self._tokenizer = value
+
+    @property
+    def _pad_token_id(self) -> int:
+        # Deriving a mask for pre-tokenized requests must not force the
+        # (possibly gated) tokenizer download; use the loaded tokenizer's
+        # pad id when available, else the config-declared one.
+        if self._tokenizer is not None and self._tokenizer.pad_token_id is not None:
+            return self._tokenizer.pad_token_id
+        return self.config.tokenizer_pad_token_id
 
     def _tokenize(self, prompt: list[str], state: torch.Tensor | None):
         if state is None:
@@ -213,7 +238,7 @@ class Pi05Preprocessor:
             if tokens_tensor.ndim == 1:
                 tokens_tensor = tokens_tensor.unsqueeze(0)
             if token_masks is None:
-                token_masks_tensor = tokens_tensor != self.tokenizer.pad_token_id
+                token_masks_tensor = tokens_tensor != self._pad_token_id
             else:
                 token_masks_tensor = torch.as_tensor(token_masks, dtype=torch.bool)
                 if token_masks_tensor.ndim == 1:
