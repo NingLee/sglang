@@ -846,6 +846,41 @@ class TestTritonAttention(CustomTestCase):
             for is_causal in [True, False]:
                 self._test_context_attention_once(dim, is_causal)
 
+    def test_context_attention_int32_offset_above_2g(self):
+        """Regression for int32 offset overflow in context_attention_fwd.
+
+        With interleaved QKV [tokens, 3, 32, 128], stride_qbs is 12288, so
+        token * stride_qbs wraps int32 once token >= 174763. Only the last
+        64-token batch is computed (b_start_loc jumps over the rest), but the
+        backing tensor must still span the wrapped offset. Needs ~5.7 GB.
+        """
+        device = get_device()
+        num_heads, head_dim, seq_len = 32, 128, 64
+        start = 174720
+        qkv = torch.empty(
+            (start + seq_len, 3, num_heads, head_dim),
+            device=device,
+            dtype=torch.bfloat16,
+        )
+        qkv[start:] = torch.randn(
+            (seq_len, 3, num_heads, head_dim), device=device, dtype=torch.bfloat16
+        )
+        o = torch.empty_like(qkv[:, 0])
+        context_attention_fwd(
+            qkv[:, 0],
+            qkv[:, 1],
+            qkv[:, 2],
+            o,
+            torch.tensor([0, start], device=device, dtype=torch.int32),
+            torch.tensor([seq_len, seq_len], device=device, dtype=torch.int32),
+            seq_len,
+        )
+        q, k, v = (qkv[start:, i].float().permute(1, 0, 2) for i in range(3))
+        ref = torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, is_causal=True
+        ).permute(1, 0, 2)
+        torch.testing.assert_close(o[start:].float(), ref, rtol=1e-2, atol=1e-2)
+
     def _test_decode_attention_once(self, B, H_Q, H_KV, D):
         device = get_device()
         dtype = torch.bfloat16
