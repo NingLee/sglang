@@ -646,6 +646,26 @@ def run_sglang_openpi_ws(
     )
 
 
+def _publish_srt_placeholder_if_needed(tp_size: int | None) -> None:
+    """Publish the placeholder srt config the in-process pipeline build reads.
+
+    Building Pi05Pipeline constructs srt modules (the SigLIP vision tower)
+    that read ``get_parallel().tp_size`` from the srt runtime context. The
+    server path publishes a placeholder ``ServerArgs`` in the GPU worker
+    before loading (see ``runtime/managers/gpu_worker.py``); the benchmark's
+    in-process path must do the same or construction fails with
+    "config namespace 'parallel' not published".
+    """
+    from sglang.srt.runtime_context import get_context, publish
+    from sglang.srt.server_args import ServerArgs as SrtServerArgs
+
+    if get_context()._server_args is None:
+        publish(
+            SrtServerArgs(model_path="dummy", tp_size=tp_size or 1),
+            role="diffusion_gpu_worker",
+        )
+
+
 def create_sglang_python_pipeline(
     model_path: str,
     *,
@@ -669,6 +689,7 @@ def create_sglang_python_pipeline(
         kwargs["pipeline_config_path"] = pipeline_config_path
     server_args = ServerArgs.from_kwargs(**kwargs)
     set_global_server_args(server_args)
+    _publish_srt_placeholder_if_needed(server_args.tp_size)
     pipeline = Pi05Pipeline(
         model_path,
         server_args,
